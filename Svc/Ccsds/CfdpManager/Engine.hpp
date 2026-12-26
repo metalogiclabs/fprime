@@ -36,6 +36,7 @@
 
 #include <Fw/FPrimeBasicTypes.hpp>
 #include <Fw/Types/MemAllocator.hpp>
+#include <Os/File.hpp>
 
 #include <Svc/Ccsds/CfdpManager/Transaction.hpp>
 #include <Svc/Ccsds/CfdpManager/Types/ChannelTelemetrySerializableAc.hpp>
@@ -97,8 +98,13 @@ class Engine {
      * @brief Construct a new Engine object
      *
      * @param manager Pointer to parent CfdpManager component
+     * @param sequenceFile Optional persistent TX reservation file
      */
-    explicit Engine(CfdpManager* manager);
+    explicit Engine(CfdpManager* manager, const char* sequenceFile = nullptr);
+
+    //! Reserve one ID on the component thread before taking a TX slot.
+    bool reserveSequence();
+    bool sequenceUnavailable() const { return this->m_sequenceFailed; }
 
     /**
      * @brief Destroy the Engine object
@@ -609,6 +615,9 @@ class Engine {
 
     //! Sequence number tracker for outgoing transactions
     TransactionSeq m_seqNum;
+    Os::File m_sequenceFile;
+    bool m_sequenceFailed = false;
+    bool openSequence(const char* path);
 
     //! Memory allocator for Channel cleanup
     Fw::MemAllocator* m_allocator;

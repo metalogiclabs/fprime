@@ -37,6 +37,7 @@
 // ======================================================================
 
 #include <string.h>
+#include <limits>
 #include <new>
 
 #include <Fw/Types/StringUtils.hpp>
@@ -58,10 +59,65 @@ namespace Cfdp {
 // Construction and destruction
 // ----------------------------------------------------------------------
 
-Engine::Engine(CfdpManager* manager) : m_manager(manager), m_seqNum(0), m_allocator(nullptr), m_allocatorId(0) {
+Engine::Engine(CfdpManager* manager, const char* sequenceFile)
+    : m_manager(manager), m_seqNum(0), m_allocator(nullptr), m_allocatorId(0) {
+    this->m_sequenceFailed = sequenceFile != nullptr && !this->openSequence(sequenceFile);
     for (U8 i = 0; i < Cfdp::NumChannels; ++i) {
         m_channels[i] = nullptr;
     }
+}
+
+bool Engine::openSequence(const char* path) {
+    // Never initialize a missing record. It could be a restart with lost storage.
+    U8 record[2 * sizeof(TransactionSeq)];
+    FwSizeType size = 0;
+    Os::File reader;
+    if (reader.open(path, Os::File::OPEN_READ) != Os::File::OP_OK || reader.size(size) != Os::File::OP_OK ||
+        size != sizeof(record) || reader.read(record, size) != Os::File::OP_OK || size != sizeof(record)) {
+        return false;
+    }
+    reader.close();
+    TransactionSeq gray = 0;
+    for (FwSizeType i = 0; i < sizeof(TransactionSeq); ++i) {
+        if ((record[i] ^ record[i + sizeof(TransactionSeq)]) != 0xff) {
+            return false;
+        }
+        gray = static_cast<TransactionSeq>((gray << 8) | record[i]);
+    }
+    for (; gray != 0; gray >>= 1) {
+        this->m_seqNum ^= gray;
+    }
+    return this->m_sequenceFile.open(path, Os::File::OPEN_WRITE) == Os::File::OP_OK;
+}
+
+bool Engine::reserveSequence() {
+    if (this->m_sequenceFailed || this->m_seqNum == std::numeric_limits<TransactionSeq>::max()) {
+        this->m_sequenceFailed = true;
+        this->m_manager->log_WARNING_HI_TxSequenceUnavailable();
+        return false;
+    }
+    const TransactionSeq next = static_cast<TransactionSeq>(this->m_seqNum + 1);
+    if (this->m_sequenceFile.isOpen()) {
+        // Adjacent Gray codes differ in one bit. A torn mix of that bit and its
+        // inverse either decodes to an endpoint or fails validation.
+        TransactionSeq gray = static_cast<TransactionSeq>(next ^ (next >> 1));
+        U8 record[2 * sizeof(TransactionSeq)];
+        for (FwSizeType i = sizeof(TransactionSeq); i > 0; --i) {
+            record[i - 1] = static_cast<U8>(gray & 0xff);
+            record[i - 1 + sizeof(TransactionSeq)] = static_cast<U8>(~record[i - 1]);
+            gray >>= 8;
+        }
+        FwSizeType size = sizeof(record);
+        if (this->m_sequenceFile.seek_absolute(0) != Os::File::OP_OK ||
+            this->m_sequenceFile.write(record, size) != Os::File::OP_OK || size != sizeof(record) ||
+            this->m_sequenceFile.flush() != Os::File::OP_OK) {
+            this->m_sequenceFailed = true;
+            this->m_manager->log_WARNING_HI_TxSequenceUnavailable();
+            return false;
+        }
+    }
+    this->m_seqNum = next;
+    return true;
 }
 
 Engine::~Engine() {
@@ -412,7 +468,9 @@ bool Engine::validateRxDestPath(U8 chan_num, Fw::String& path, RxDestPathRejectR
     // Canonicalize the receive directory (relative rx_dir resolves against CWD) into the
     // trailing-'/' form that checkContainment requires; shared with Os::SandboxedFile
     char root[Os::FilePathUtils::MAX_PATH_LENGTH];
-    if (Os::FilePathUtils::resolveDirectoryFromCwd(rxDir.toChar(), root, sizeof(root)) != Os::FilePathUtils::VALID) {
+    const Os::FilePathUtils::Status rootStatus =
+        Os::FilePathUtils::resolveDirectoryFromCwd(rxDir.toChar(), root, sizeof(root));
+    if (rootStatus != Os::FilePathUtils::VALID) {
         reason = RxDestPathRejectReason::RX_DIR_UNRESOLVABLE;
         return false;
     }
@@ -420,7 +478,9 @@ bool Engine::validateRxDestPath(U8 chan_num, Fw::String& path, RxDestPathRejectR
     // Resolve the received path: relative paths land inside the receive directory, `..` segments
     // are collapsed textually (symlinks are not followed; see Os::SandboxedFile threat model)
     char resolved[Os::FilePathUtils::MAX_PATH_LENGTH];
-    if (Os::FilePathUtils::resolvePath(path.toChar(), root, resolved, sizeof(resolved)) != Os::FilePathUtils::VALID) {
+    const Os::FilePathUtils::Status resolveStatus =
+        Os::FilePathUtils::resolvePath(path.toChar(), root, resolved, sizeof(resolved));
+    if (resolveStatus != Os::FilePathUtils::VALID) {
         reason = RxDestPathRejectReason::PATH_UNRESOLVABLE;
         return false;
     }
@@ -454,6 +514,17 @@ Status::T Engine::recvMd(Transaction* txn, const MetadataPdu& md) {
         // Refused destination = filestore rejection, so finishTransaction reports a failed reception.
         // Whether the sender learns of it depends on the caller; see the recvMd doc in Engine.hpp.
         this->setTxnStatus(txn, TxnStatus::TXN_STATUS_FILESTORE_REJECTION);
+        return Status::PDU_METADATA_ERROR;
+    }
+
+    /* refuse a declared file size above the receive limit, again before committing anything.
+     * setTxnStatus keeps the first error, so callers that then set a filestore rejection still
+     * report the file size error. */
+    if (md.getFileSize() > RxFileSizeLimit()) {
+        this->m_manager->log_WARNING_LO_RxFileTooLarge(txn->m_chan_num, txn->m_history->src_eid,
+                                                       txn->m_history->seq_num, md.getFileSize(), RxFileSizeLimit());
+        this->m_manager->incrementFaultFileSizeMismatch(txn->m_chan_num);
+        this->setTxnStatus(txn, TxnStatus::TXN_STATUS_FILE_SIZE_ERROR);
         return Status::PDU_METADATA_ERROR;
     }
 
@@ -807,6 +878,10 @@ Status::T Engine::abandonTransaction(U8 channelId, TransactionSeq transactionSeq
     // A finished transaction stays findable in HOLD until its inactivity timer recycles it.
     // There is nothing left to abandon, so report it the same as a transaction that is not found.
     if ((txn != nullptr) && (txn->m_state != TxnState::TXN_STATE_HOLD)) {
+        if ((txn->m_history != nullptr) && (txn->m_history->dir == Direction::DIRECTION_RX)) {
+            // An abandoned reception did not complete: report it failed, not completed
+            this->setTxnStatus(txn, TxnStatus::TXN_STATUS_CANCEL_REQUEST_RECEIVED);
+        }
         this->finishTransaction(txn, false);
         status = Status::SUCCESS;
     }
@@ -821,9 +896,6 @@ void Engine::txFileInitiate(Transaction* txn,
                             U8 priority,
                             EntityId dest_id) {
     txn->initTxFile(cfdp_class, keep, chan, priority);
-
-    // Increment sequence number for new transaction
-    ++this->m_seqNum;
 
     // Capture info for history
     txn->m_history->seq_num = this->m_seqNum;
@@ -856,7 +928,9 @@ Status::T Engine::txFile(const Fw::String& src_filename,
     }
 
     if (txn == nullptr) {
-        this->m_manager->log_WARNING_LO_MaxTxTransactionsReached();
+        if (!this->sequenceUnavailable()) {
+            this->m_manager->log_WARNING_LO_MaxTxTransactionsReached();
+        }
         ret = Cfdp::Status::ERROR;
     } else {
         // NOTE: the caller of this function ensures the provided src and dst filenames are nullptr terminated
@@ -899,6 +973,8 @@ Transaction* Engine::startRxTransaction(U8 chan_num) {
         // set default FIN status
         txn->m_state_data.receive.r2.dc = FinDeliveryCode::FIN_DELIVERY_CODE_INCOMPLETE;
         txn->m_state_data.receive.r2.fs = FinFileStatus::FIN_FILE_STATUS_DISCARDED;
+        // Disposition of the file if the reception does not complete; a verified checksum sets KEEP
+        txn->m_keep = this->m_manager->getRxKeepIncompleteParam(chan_num);
 
         txn->m_flags.com.q_index = QueueId::RX;
         chan->insertBackInQueue(static_cast<QueueId::T>(txn->m_flags.com.q_index), &txn->m_cl_node);
@@ -1097,12 +1173,21 @@ void Engine::finishTransaction(Transaction* txn, bool keep_history) {
         txn->m_chan->insertSortPrio(txn, QueueId::TXW);
     }
 
+    // A reception may fail after it closed its file (rename, reopen), so its file is disposed of
+    // whenever it created one, not only while the handle is open.
+    bool disposable =
+        (txn->m_history != nullptr) && (txn->m_history->dir == Direction::DIRECTION_RX) && txn->m_flags.rx.file_created;
     if (true == txn->m_fd.isOpen()) {
         txn->m_fd.close();
+        disposable = true;
+    }
+    if (disposable && (txn->m_history->dir == Direction::DIRECTION_RX)) {
+        // Dispose of the file once even if the transaction is finished again
+        txn->m_flags.rx.file_created = false;
+    }
 
-        if (!txn->m_keep) {
-            this->handleNotKeepFile(txn);
-        }
+    if (disposable && !txn->m_keep) {
+        this->handleNotKeepFile(txn);
     }
 
     if (txn->m_history != nullptr) {
@@ -1234,7 +1319,17 @@ void Engine::handleNotKeepFile(Transaction* txn) {
             // If move directory is defined attempt move
             moveDir = m_manager->getMoveDirParam(txn->getChannelId());
             if (moveDir.length() > 0) {
-                fileStatus = Os::FileSystem::moveFile(txn->m_history->fnames.src_filename.toChar(), moveDir.toChar());
+                Fw::String moveName;
+                Fw::String moveDest;
+                // Destination is <moveDir>/<base name of the source file>
+                if ((Os::FilePathUtils::baseName(txn->m_history->fnames.src_filename, moveName) ==
+                     Os::FilePathUtils::VALID) &&
+                    (Os::FilePathUtils::joinPath(moveDir, moveName, moveDest) == Os::FilePathUtils::VALID)) {
+                    fileStatus =
+                        Os::FileSystem::moveFile(txn->m_history->fnames.src_filename.toChar(), moveDest.toChar());
+                } else {
+                    fileStatus = Os::FileSystem::INVALID_PATH;
+                }
                 if (fileStatus != Os::FileSystem::OP_OK) {
                     m_manager->log_WARNING_LO_FailKeepFileMove(txn->m_history->fnames.src_filename, moveDir,
                                                                fileStatus);
@@ -1254,8 +1349,17 @@ void Engine::handleNotKeepFile(Transaction* txn) {
                 // If fail directory is defined attempt move
                 failDir = m_manager->getFailDirParam(txn->getChannelId());
                 if (failDir.length() > 0) {
-                    fileStatus =
-                        Os::FileSystem::moveFile(txn->m_history->fnames.src_filename.toChar(), failDir.toChar());
+                    Fw::String failName;
+                    Fw::String failDest;
+                    // Destination is <failDir>/<base name of the source file>
+                    if ((Os::FilePathUtils::baseName(txn->m_history->fnames.src_filename, failName) ==
+                         Os::FilePathUtils::VALID) &&
+                        (Os::FilePathUtils::joinPath(failDir, failName, failDest) == Os::FilePathUtils::VALID)) {
+                        fileStatus =
+                            Os::FileSystem::moveFile(txn->m_history->fnames.src_filename.toChar(), failDest.toChar());
+                    } else {
+                        fileStatus = Os::FileSystem::INVALID_PATH;
+                    }
                     if (fileStatus != Os::FileSystem::OP_OK) {
                         m_manager->log_WARNING_LO_FailPollFileMove(txn->m_history->fnames.src_filename, failDir,
                                                                    fileStatus);

@@ -50,7 +50,11 @@ class CfdpManager final : public CfdpManagerComponentBase {
     //! \param allocator Memory allocator to use for Engine allocation
     //! \param fileQueueDepth Depth of the fileIn request handoff queue
     //! \param memId Allocator ID for deallocation
-    void configure(Fw::MemAllocator& allocator, FwSizeType fileQueueDepth, FwEnumStoreType memId = 0);
+    //! \param sequenceFile Pre-provisioned TX sequence record. Null selects volatile numbering.
+    void configure(Fw::MemAllocator& allocator,
+                   FwSizeType fileQueueDepth,
+                   FwEnumStoreType memId = 0,
+                   const char* sequenceFile = nullptr);
 
     //! Cleanup CFDP engine and deallocate resources
     void cleanup();
@@ -485,6 +489,12 @@ class CfdpManager final : public CfdpManagerComponentBase {
     //! \param channelIndex [in] Index of the channel
     //! \return Directory that received-file destination paths must resolve inside; empty means unrestricted
     Fw::String getRxDirParam(U8 channelIndex);
+
+    //! Get the disposition of the file of a reception that does not complete for a channel
+    //!
+    //! \param channelIndex [in] Index of the channel
+    //! \return KEEP to retain the file, DELETE to remove it
+    Keep::T getRxKeepIncompleteParam(U8 channelIndex);
 
     //! Get the ACK limit parameter for a channel
     //!
