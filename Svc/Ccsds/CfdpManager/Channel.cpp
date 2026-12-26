@@ -431,6 +431,10 @@ Transaction* Channel::findUnusedTransaction(Direction direction) {
     QueueId::T q_index;  // initialized below in if
 
     if (m_qs[QueueId::FREE]) {
+        // Command, file port and directory playback share one sender namespace.
+        if (direction == Direction::DIRECTION_TX && !this->m_engine->reserveSequence()) {
+            return nullptr;
+        }
         node = m_qs[QueueId::FREE];
         txn = container_of_cpp(node, &Transaction::m_cl_node);
 
@@ -839,6 +843,12 @@ void Channel::processPlaybackDirectory(Playback* pb) {
 
             txn = this->findUnusedTransaction(Direction::DIRECTION_TX);
             if (txn == nullptr) {
+                if (this->m_engine->sequenceUnavailable()) {
+                    pb->dir.close();
+                    pb->diropen = false;
+                    pb->pending_file = "";
+                    break;
+                }
                 // while not expected this can certainly happen, because
                 // rx transactions consume in these as well.
                 // should not need to do anything special, will come back next tick

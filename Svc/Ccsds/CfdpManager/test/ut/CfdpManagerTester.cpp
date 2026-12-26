@@ -26,7 +26,7 @@ constexpr FwSizeType CfdpManagerTester::MAX_PDU_COPIES;
 // Construction and destruction
 // ----------------------------------------------------------------------
 
-CfdpManagerTester ::CfdpManagerTester()
+CfdpManagerTester ::CfdpManagerTester(const char* sequenceFile)
     : CfdpManagerGTestBase("CfdpManagerTester", MAX_HISTORY_SIZE),
       component("CfdpManager"),
       m_pduCopyCount(0),
@@ -36,7 +36,7 @@ CfdpManagerTester ::CfdpManagerTester()
     this->component.loadParameters();
 
     // Configure CFDP engine after parameters are loaded
-    this->component.configure(this->m_allocator, 10);
+    this->component.configure(this->m_allocator, 10, 0, sequenceFile);
 }
 
 CfdpManagerTester ::~CfdpManagerTester() {
@@ -1043,6 +1043,32 @@ void CfdpManagerTester::testClass1TxWideEidFileDataPduSizing() {
 
     ASSERT_EVENTS_TxFileTransferCompleted_SIZE(1);
     cleanupTestFile(srcFile);
+}
+
+void CfdpManagerTester::verifySequenceRefused() {
+    this->sendCmd_SendFile(0, 0, TEST_CHANNEL_ID_1, TEST_GROUND_EID, Class::CLASS_2, Keep::KEEP, TEST_PRIORITY,
+                           Fw::CmdStringArg("source"), Fw::CmdStringArg("destination"));
+    this->component.doDispatch();
+    ASSERT_CMD_RESPONSE(0, CfdpManager::OPCODE_SENDFILE, 0, Fw::CmdResponse::EXECUTION_ERROR);
+    ASSERT_EVENTS_TxSequenceUnavailable_SIZE(1);
+    ASSERT_EVENTS_TxFileQueued_SIZE(0);
+    ASSERT_FROM_PORT_HISTORY_SIZE(0);
+}
+
+void CfdpManagerTester::verifyReservationOnly() {
+    ASSERT_TRUE(this->component.m_engine->reserveSequence());
+    ASSERT_FROM_PORT_HISTORY_SIZE(0);
+}
+
+void CfdpManagerTester::verifyPortSequence(TransactionSeq expected) {
+    this->testClass2TxPortBased();
+    EXPECT_EQ(expected, this->component.m_engine->m_seqNum);
+}
+
+void CfdpManagerTester::verifyRestartSequence(TransactionSeq expected) {
+    // The nominal helper validates the metadata, data PDUs, EOF and completion handshake.
+    this->testClass2TxNominal();
+    EXPECT_EQ(expected, this->component.m_engine->m_seqNum);
 }
 
 void CfdpManagerTester::testClass2TxNominal() {

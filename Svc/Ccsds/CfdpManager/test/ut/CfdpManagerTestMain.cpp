@@ -4,6 +4,7 @@
 // \brief  cpp file for CfdpManager component test main function
 // ======================================================================
 
+#include <cstdio>
 #include "CfdpManagerTester.hpp"
 #include "Fw/Test/UnitTest.hpp"
 #include "STest/Random/Random.hpp"
@@ -53,6 +54,61 @@ TEST(Transaction, Class1TxWideEidFileDataPduSizing) {
     REQUIREMENT("CFDP-001");
     Svc::Ccsds::Cfdp::CfdpManagerTester tester;
     tester.testClass1TxWideEidFileDataPduSizing();
+}
+
+TEST(Transaction, Class2Restart) {
+    using namespace Svc::Ccsds::Cfdp;
+    const char* path = "test/ut/output/restart.seq";
+    U8 record[2 * sizeof(TransactionSeq)] = {};
+    for (FwSizeType i = sizeof(TransactionSeq); i < sizeof(record); ++i) {
+        record[i] = 0xff;
+    }
+    std::FILE* file = std::fopen(path, "wb");
+    ASSERT_NE(nullptr, file);
+    ASSERT_EQ(sizeof(record), std::fwrite(record, 1, sizeof(record), file));
+    ASSERT_EQ(0, std::fclose(file));
+    for (TransactionSeq expected = 1; expected <= 7; ++expected) {
+        CfdpManagerTester tester(path);
+        tester.verifyRestartSequence(expected);
+    }
+    // Simulate a lost reply after commit but before publishing a PDU.
+    {
+        CfdpManagerTester tester(path);
+        tester.verifyReservationOnly();
+    }
+    {
+        CfdpManagerTester tester(path);
+        tester.verifyPortSequence(9);
+    }
+    EXPECT_EQ(0, std::remove(path));
+}
+
+TEST(Transaction, SequenceUnavailable) {
+    using namespace Svc::Ccsds::Cfdp;
+    const char* path = "test/ut/output/unavailable.seq";
+    std::remove(path);
+    {
+        CfdpManagerTester tester(path);
+        tester.verifySequenceRefused();
+    }
+    U8 record[2 * sizeof(TransactionSeq)] = {};
+    // Short, invalid complement, then a valid record at the maximum ID.
+    for (int i = 0; i < 3; ++i) {
+        if (i == 2) {
+            record[0] = 0x80;
+            for (FwSizeType j = 0; j < sizeof(TransactionSeq); ++j) {
+                record[j + sizeof(TransactionSeq)] = static_cast<U8>(~record[j]);
+            }
+        }
+        const auto size = i == 0 ? sizeof(record) - 1 : sizeof(record);
+        std::FILE* file = std::fopen(path, "wb");
+        ASSERT_NE(nullptr, file);
+        ASSERT_EQ(size, std::fwrite(record, 1, size, file));
+        ASSERT_EQ(0, std::fclose(file));
+        CfdpManagerTester tester(path);
+        tester.verifySequenceRefused();
+    }
+    EXPECT_EQ(0, std::remove(path));
 }
 
 TEST(Transaction, Class2TxNominal) {

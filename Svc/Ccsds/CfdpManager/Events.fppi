@@ -683,3 +683,8 @@ event TxLateFinAcked(
 ) \
     severity diagnostic \
     format "Acknowledged late FIN for transaction {}:{}"
+
+@ The TX sequence is missing, invalid, exhausted or could not be committed.
+event TxSequenceUnavailable severity warning high \
+    format "CFDP TX sequence unavailable. Check storage and ID exhaustion." \
+    throttle 5

@@ -32,12 +32,15 @@ CfdpManager ::~CfdpManager() {
     }
 }
 
-void CfdpManager ::configure(Fw::MemAllocator& allocator, FwSizeType fileQueueDepth, FwEnumStoreType memId) {
+void CfdpManager ::configure(Fw::MemAllocator& allocator,
+                             FwSizeType fileQueueDepth,
+                             FwEnumStoreType memId,
+                             const char* sequenceFile) {
     // Allocate and initialize the CFDP engine
     FwSizeType engineSize = sizeof(Engine);
     this->m_engine = static_cast<Engine*>(allocator.allocate(memId, engineSize));
     FW_ASSERT(this->m_engine != nullptr);
-    (void)new (this->m_engine) Engine(this);
+    (void)new (this->m_engine) Engine(this, sequenceFile);
     this->m_engine->init(allocator, memId);
 
     // Store allocator for cleanup

@@ -43,7 +43,11 @@ class CfdpManagerTester final : public CfdpManagerGTestBase {
     // ----------------------------------------------------------------------
 
     //! Construct object CfdpManagerTester
-    CfdpManagerTester();
+    explicit CfdpManagerTester(const char* sequenceFile = nullptr);
+    void verifyRestartSequence(TransactionSeq expected);
+    void verifySequenceRefused();
+    void verifyReservationOnly();
+    void verifyPortSequence(TransactionSeq expected);
 
     //! Destroy object CfdpManagerTester
     ~CfdpManagerTester();

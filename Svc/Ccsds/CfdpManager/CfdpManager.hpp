@@ -50,7 +50,11 @@ class CfdpManager final : public CfdpManagerComponentBase {
     //! \param allocator Memory allocator to use for Engine allocation
     //! \param fileQueueDepth Depth of the fileIn request handoff queue
     //! \param memId Allocator ID for deallocation
-    void configure(Fw::MemAllocator& allocator, FwSizeType fileQueueDepth, FwEnumStoreType memId = 0);
+    //! \param sequenceFile Pre-provisioned TX sequence record. Null selects volatile numbering.
+    void configure(Fw::MemAllocator& allocator,
+                   FwSizeType fileQueueDepth,
+                   FwEnumStoreType memId = 0,
+                   const char* sequenceFile = nullptr);
 
     //! Cleanup CFDP engine and deallocate resources
     void cleanup();

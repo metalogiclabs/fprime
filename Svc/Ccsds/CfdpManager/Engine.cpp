@@ -37,6 +37,7 @@
 // ======================================================================
 
 #include <string.h>
+#include <limits>
 #include <new>
 
 #include <Fw/Types/StringUtils.hpp>
@@ -58,10 +59,65 @@ namespace Cfdp {
 // Construction and destruction
 // ----------------------------------------------------------------------
 
-Engine::Engine(CfdpManager* manager) : m_manager(manager), m_seqNum(0), m_allocator(nullptr), m_allocatorId(0) {
+Engine::Engine(CfdpManager* manager, const char* sequenceFile)
+    : m_manager(manager), m_seqNum(0), m_allocator(nullptr), m_allocatorId(0) {
+    this->m_sequenceFailed = sequenceFile != nullptr && !this->openSequence(sequenceFile);
     for (U8 i = 0; i < Cfdp::NumChannels; ++i) {
         m_channels[i] = nullptr;
     }
+}
+
+bool Engine::openSequence(const char* path) {
+    // Never initialize a missing record. It could be a restart with lost storage.
+    U8 record[2 * sizeof(TransactionSeq)];
+    FwSizeType size = 0;
+    Os::File reader;
+    if (reader.open(path, Os::File::OPEN_READ) != Os::File::OP_OK || reader.size(size) != Os::File::OP_OK ||
+        size != sizeof(record) || reader.read(record, size) != Os::File::OP_OK || size != sizeof(record)) {
+        return false;
+    }
+    reader.close();
+    TransactionSeq gray = 0;
+    for (FwSizeType i = 0; i < sizeof(TransactionSeq); ++i) {
+        if ((record[i] ^ record[i + sizeof(TransactionSeq)]) != 0xff) {
+            return false;
+        }
+        gray = static_cast<TransactionSeq>((gray << 8) | record[i]);
+    }
+    for (; gray != 0; gray >>= 1) {
+        this->m_seqNum ^= gray;
+    }
+    return this->m_sequenceFile.open(path, Os::File::OPEN_WRITE) == Os::File::OP_OK;
+}
+
+bool Engine::reserveSequence() {
+    if (this->m_sequenceFailed || this->m_seqNum == std::numeric_limits<TransactionSeq>::max()) {
+        this->m_sequenceFailed = true;
+        this->m_manager->log_WARNING_HI_TxSequenceUnavailable();
+        return false;
+    }
+    const TransactionSeq next = static_cast<TransactionSeq>(this->m_seqNum + 1);
+    if (this->m_sequenceFile.isOpen()) {
+        // Adjacent Gray codes differ in one bit. A torn mix of that bit and its
+        // inverse either decodes to an endpoint or fails validation.
+        TransactionSeq gray = static_cast<TransactionSeq>(next ^ (next >> 1));
+        U8 record[2 * sizeof(TransactionSeq)];
+        for (FwSizeType i = sizeof(TransactionSeq); i > 0; --i) {
+            record[i - 1] = static_cast<U8>(gray & 0xff);
+            record[i - 1 + sizeof(TransactionSeq)] = static_cast<U8>(~record[i - 1]);
+            gray >>= 8;
+        }
+        FwSizeType size = sizeof(record);
+        if (this->m_sequenceFile.seek_absolute(0) != Os::File::OP_OK ||
+            this->m_sequenceFile.write(record, size) != Os::File::OP_OK || size != sizeof(record) ||
+            this->m_sequenceFile.flush() != Os::File::OP_OK) {
+            this->m_sequenceFailed = true;
+            this->m_manager->log_WARNING_HI_TxSequenceUnavailable();
+            return false;
+        }
+    }
+    this->m_seqNum = next;
+    return true;
 }
 
 Engine::~Engine() {
@@ -841,9 +897,6 @@ void Engine::txFileInitiate(Transaction* txn,
                             EntityId dest_id) {
     txn->initTxFile(cfdp_class, keep, chan, priority);
 
-    // Increment sequence number for new transaction
-    ++this->m_seqNum;
-
     // Capture info for history
     txn->m_history->seq_num = this->m_seqNum;
     txn->m_history->src_eid = m_manager->getLocalEidParam();
@@ -875,7 +928,9 @@ Status::T Engine::txFile(const Fw::String& src_filename,
     }
 
     if (txn == nullptr) {
-        this->m_manager->log_WARNING_LO_MaxTxTransactionsReached();
+        if (!this->sequenceUnavailable()) {
+            this->m_manager->log_WARNING_LO_MaxTxTransactionsReached();
+        }
         ret = Cfdp::Status::ERROR;
     } else {
         // NOTE: the caller of this function ensures the provided src and dst filenames are nullptr terminated

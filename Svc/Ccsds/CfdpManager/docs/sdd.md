@@ -4,6 +4,30 @@
 
 `Svc::Ccsds::Cfdp::CfdpManager` is an active component. It implements the CCSDS File Delivery Protocol (CFDP) for F Prime: it sends and receives files as CFDP Protocol Data Units in Class 1 (unacknowledged) and Class 2 (acknowledged) modes, on commands, on the `fileIn` port, and from directory playback and polling.
 
+### Persisting the transmit sequence
+
+For a receiver that retains transaction IDs across sender restarts, pass a persistent file
+as the fourth argument to `configure(allocator, depth, memId, sequenceFile)`. The default
+null argument retains volatile numbering and **does not protect against restart reuse**.
+Provision the record once, outside transfer directories, with exclusive ownership by one
+sender. Use a filesystem with durable `Os::File::flush()` and stable file identity. Do not
+restore an older record. On migration, choose a watermark at least as high as every ID
+previously exposed by this source. If that bound is unknown, reconcile with the receiver first.
+
+The record contains the highest reservation H in binary reflected Gray code
+`H ^ (H >> 1)` in big-endian order, followed by its bytewise complement. Each half is
+`sizeof(TransactionSeq)` bytes. A fresh U32 namespace starts with `00000000ffffffff` (hex).
+Changing the configured width requires migration. Each allocation changes one bit per half.
+A mixture of old and new bits during a single write yields either endpoint or an invalid
+pair. This does not detect rollback or arbitrary media corruption.
+
+The active thread reserves and flushes before a transmit slot leaves the free list.
+Commands, file input and playback share the counter. A restart can lose an unused ID.
+Missing or malformed storage, write failure or exhaustion blocks new TX and raises
+`TxSequenceUnavailable` on allocation. Reconcile before restarting. Never reset a used
+namespace to zero. Budget one synchronous flush per outgoing file. RX and transfer
+resumption are outside this mechanism.
+
 #### CFDP Introduction
 
 The CCSDS File Delivery Protocol (CFDP) is a space communication standard designed for reliable, autonomous file transfer in space missions. CFDP provides a robust mechanism for transferring files between ground systems and spacecraft even in environments with long propagation delays, intermittent connectivity, or high error rates.
