@@ -1,0 +1,65 @@
+name: CFDP 6677 restart qualification
+on:
+  push:
+    branches: [qualification/visible-progress-6677]
+permissions:
+  contents: read
+jobs:
+  restart:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 879eb4ca0fad3480592d04e3a3f8e3586b150f32
+          sparse-checkout: evidence
+      - uses: actions/checkout@v4
+        with:
+          ref: ea3fc9362f008c31cad5bc398034f5c789ef207c
+          path: base
+          submodules: true
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 4ec5f75f364f59c9507078f8cde046c2c38a9df3
+          path: fp
+          fetch-depth: 2
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install model, proof and native test tools
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          source "$RUNNER_TEMP/venv/bin/activate"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          python -m pip install -r evidence/requirements.txt
+          cd "$RUNNER_TEMP"
+          curl --fail --location --retry 3 https://github.com/leanprover/lean4/releases/download/v4.12.0/lean-4.12.0-linux.tar.zst -o lean.tar.zst
+          tar --zstd -xf lean.tar.zst
+          echo "$RUNNER_TEMP/lean-4.12.0-linux/bin" >> "$GITHUB_PATH"
+          curl --fail --location --retry 3 https://github.com/Open-MBEE/OpenSysML/releases/download/v0.14.1/sysml-linux-amd64.tar.gz -o sysml.tar.gz
+          tar -xzf sysml.tar.gz
+          echo 'ce9b16b3910704a5b4ce47add0abc7383a4c30a368e265455b4ed17b765bb502  sysml-linux-amd64' | sha256sum -c -
+          ln -s sysml-linux-amd64 sysml
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Check Lean, OpenSysML, F Prime and live Yamcs
+        run: bash evidence/replay.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cfdp-6677-results
+          path: receipts/
+      - uses: actions/checkout@v4
+        with:
+          path: proof
+          persist-credentials: false
+      - run: |
+          (cd proof && bash check.sh)
+          python proof/check_native.py
