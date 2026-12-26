@@ -1,6 +1,0 @@
-cmake==3.28.4
-ninja==1.13.2
-fprime-fpp==4.0.0a3
-fprime-tools==4.4.1a1
-fprime-yamcs-bundle==5.14.2.0
-jpype1==1.8.1

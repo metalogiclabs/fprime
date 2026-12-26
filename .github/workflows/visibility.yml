@@ -1,0 +1,15 @@
+name: Visible identity
+on:
+  push:
+    branches: [proof/visible-id-6677]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          curl -fsSL https://github.com/leanprover/lean4/releases/download/v4.19.0/lean-4.19.0-linux.tar.zst -o /tmp/lean.zst
+          tar -I zstd -xf /tmp/lean.zst -C /tmp
+          PATH=/tmp/lean-4.19.0-linux/bin:$PATH bash check.sh
