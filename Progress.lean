@@ -90,3 +90,28 @@ theorem enqueueProgress {r h q} (s : Suffix r h q)
 #print axioms afterCut
 #print axioms enqueueProgress
 end Sender
+
+def foldReader : Nat → BitVec 32 → BitVec 32 → BitVec 32
+| 0, acc, _ => acc
+| n+1, acc, g => if g = 0 then acc else foldReader n (acc ^^^ g) (g >>> 1)
+
+theorem fold_eq (n : Nat) (acc g : BitVec 32) :
+    foldReader n acc g = acc ^^^ decode32 n g := by
+  induction n generalizing acc g with
+  | zero => simp [foldReader,decode32]; bv_decide
+  | succ n ih =>
+    rw [foldReader,decode32]
+    split
+    · subst g
+      have z := ih 0 0
+      have zero : foldReader n 0 0 = 0 := by cases n <;> simp [foldReader]
+      rw [zero] at z
+      simp at z
+      simp [← z]; bv_decide
+    · rw [ih]
+      bv_decide
+
+theorem nativeRead (a : BitVec 32) : foldReader 32 0 (gray32 a) = a := by
+  rw [fold_eq, gray32, roundtrip32]
+  bv_decide
+#print axioms nativeRead

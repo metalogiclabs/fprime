@@ -1,0 +1,31 @@
+name: CFDP reservation refinement
+on:
+  push:
+    branches: [qualification/reservation-refinement-6677]
+permissions:
+  contents: read
+jobs:
+  refinement:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 4ec5f75f364f59c9507078f8cde046c2c38a9df3
+          sparse-checkout: Svc/Ccsds/CfdpManager
+          path: fp
+          persist-credentials: false
+      - name: Check extracted C++ methods
+        run: |
+          curl -fsSL --retry 3 https://github.com/diffblue/cbmc/releases/download/cbmc-6.6.0/ubuntu-22.04-cbmc-6.6.0-Linux.deb -o cb.deb
+          echo '6e540883dec8c27583dae4c2c1adcc06c73d21a79882c8720de440a5dc362184  cb.deb' | sha256sum -c -
+          dpkg-deb -x cb.deb cb
+          python3 extract.py fp
+          cb/usr/bin/cbmc model.cpp --unwind 34 --unwinding-assertions
+      - name: Check Lean bridge
+        run: |
+          curl -fsSL --retry 3 https://github.com/leanprover/lean4/releases/download/v4.12.0/lean-4.12.0-linux.tar.zst -o lean.zst
+          tar --zstd -xf lean.zst
+          PATH="$PWD/lean-4.12.0-linux/bin:$PATH" bash check.sh
